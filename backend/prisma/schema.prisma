@@ -1,0 +1,670 @@
+// PT of the City - Database Schema
+// PostgreSQL 16 with Prisma ORM
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =============================================================================
+// Security & Audit
+// =============================================================================
+
+model User {
+  id          String   @id @default(uuid())
+  upn         String   @unique // User Principal Name from Entra ID
+  displayName String
+  email       String   @unique
+  role        UserRole @default(EMPLOYEE)
+  clinicScope String[] // Array of clinic IDs user has access to
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  auditEvents         AuditEvent[]
+  managedRequisitions JobRequisition[]
+  workerProfile       Worker?
+
+  @@index([upn])
+  @@index([email])
+  @@map("users")
+}
+
+enum UserRole {
+  ADMIN
+  RECRUITER
+  HR_MANAGER
+  CLINIC_MANAGER
+  PROVIDER
+  BILLING_CLERK
+  FINANCE_ANALYST
+  COMPLIANCE_OFFICER
+  EMPLOYEE
+}
+
+model AuditEvent {
+  id        String   @id @default(uuid())
+  actorUpn  String
+  actorUser User     @relation(fields: [actorUpn], references: [upn])
+  entity    String // Table/resource name
+  action    String // CREATE, UPDATE, DELETE, APPROVE, etc.
+  details   Json? // Additional context
+  timestamp DateTime @default(now())
+
+  @@index([actorUpn])
+  @@index([entity])
+  @@index([timestamp])
+  @@map("audit_events")
+}
+
+model DpoRegistry {
+  id           String    @id @default(uuid())
+  name         String
+  email        String
+  phone        String?
+  status       String // ACTIVE, INACTIVE
+  registeredAt DateTime
+  validUntil   DateTime?
+  notes        String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@map("dpo_registry")
+}
+
+// =============================================================================
+// Core HR & Recruiting (ATS-lite)
+// =============================================================================
+
+model Candidate {
+  id         String            @id @default(uuid())
+  firstName  String
+  lastName   String
+  email      String
+  phone      String?
+  source     String? // LinkedIn, Referral, Indeed, etc.
+  resumeUrl  String?
+  status     CandidateStatus   @default(ACTIVE)
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+  applications Application[]
+  interviews   Interview[]
+  offers       Offer[]
+
+  @@index([email])
+  @@index([status])
+  @@map("candidates")
+}
+
+enum CandidateStatus {
+  ACTIVE
+  HIRED
+  REJECTED
+  WITHDRAWN
+}
+
+model JobRequisition {
+  id             String             @id @default(uuid())
+  title          String
+  role           String
+  clinicId       String
+  clinic         Clinic             @relation(fields: [clinicId], references: [id])
+  hiringManagerId String
+  hiringManager  User               @relation(fields: [hiringManagerId], references: [id])
+  openDate       DateTime           @default(now())
+  targetCloseDate DateTime?
+  status         RequisitionStatus  @default(OPEN)
+  description    String?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  applications   Application[]
+  interviews     Interview[]
+  offers         Offer[]
+
+  @@index([clinicId])
+  @@index([status])
+  @@map("job_requisitions")
+}
+
+enum RequisitionStatus {
+  DRAFT
+  OPEN
+  FILLED
+  CLOSED
+  CANCELLED
+}
+
+model Application {
+  id            String         @id @default(uuid())
+  candidateId   String
+  candidate     Candidate      @relation(fields: [candidateId], references: [id])
+  requisitionId String
+  requisition   JobRequisition @relation(fields: [requisitionId], references: [id])
+  stage         ApplicationStage @default(APPLIED)
+  score         Float?
+  notes         String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([candidateId])
+  @@index([requisitionId])
+  @@index([stage])
+  @@map("applications")
+}
+
+enum ApplicationStage {
+  APPLIED
+  SCREENING
+  INTERVIEW
+  OFFER
+  HIRED
+  REJECTED
+}
+
+model Interview {
+  id            String         @id @default(uuid())
+  candidateId   String
+  candidate     Candidate      @relation(fields: [candidateId], references: [id])
+  requisitionId String
+  requisition   JobRequisition @relation(fields: [requisitionId], references: [id])
+  scheduledAt   DateTime
+  outcome       String? // PASS, FAIL, PENDING
+  panelJson     Json? // Array of interviewer details
+  notes         String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([candidateId])
+  @@index([scheduledAt])
+  @@map("interviews")
+}
+
+model Offer {
+  id            String         @id @default(uuid())
+  candidateId   String
+  candidate     Candidate      @relation(fields: [candidateId], references: [id])
+  requisitionId String
+  requisition   JobRequisition @relation(fields: [requisitionId], references: [id])
+  rateCurrency  String         @default("USD")
+  rateAmount    Float
+  status        OfferStatus    @default(DRAFT)
+  letterUrl     String?
+  sentAt        DateTime?
+  respondedAt   DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([candidateId])
+  @@index([status])
+  @@map("offers")
+}
+
+enum OfferStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+}
+
+model Worker {
+  id         String       @id @default(uuid())
+  userId     String       @unique
+  user       User         @relation(fields: [userId], references: [id])
+  role       String // PT, OT, SLP, Admin Staff, etc.
+  clinicId   String
+  clinic     Clinic       @relation(fields: [clinicId], references: [id])
+  hireDate   DateTime
+  active     Boolean      @default(true)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+  credentials Credential[]
+  payRates   PayRate[]
+  schedules  Schedule[]
+  timesheets Timesheet[]
+
+  @@index([clinicId])
+  @@index([active])
+  @@map("workers")
+}
+
+model Credential {
+  id           String            @id @default(uuid())
+  workerId     String
+  worker       Worker            @relation(fields: [workerId], references: [id])
+  type         String // LICENSE, CERTIFICATION, TRAINING
+  number       String
+  issuerState  String?
+  expiryDate   DateTime
+  docUrl       String?
+  status       CredentialStatus  @default(ACTIVE)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([workerId])
+  @@index([expiryDate])
+  @@index([status])
+  @@map("credentials")
+}
+
+enum CredentialStatus {
+  ACTIVE
+  EXPIRED
+  PENDING_RENEWAL
+  REVOKED
+}
+
+// =============================================================================
+// Scheduling & Timesheets
+// =============================================================================
+
+model Schedule {
+  id        String          @id @default(uuid())
+  workerId  String
+  worker    Worker          @relation(fields: [workerId], references: [id])
+  clinicId  String
+  clinic    Clinic          @relation(fields: [clinicId], references: [id])
+  startTime DateTime
+  endTime   DateTime
+  status    ScheduleStatus  @default(SCHEDULED)
+  notes     String?
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@index([workerId])
+  @@index([clinicId])
+  @@index([startTime])
+  @@map("schedules")
+}
+
+enum ScheduleStatus {
+  SCHEDULED
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model Timesheet {
+  id         String           @id @default(uuid())
+  workerId   String
+  worker     Worker           @relation(fields: [workerId], references: [id])
+  weekStart  DateTime
+  status     TimesheetStatus  @default(DRAFT)
+  totalHours Float            @default(0)
+  submittedAt DateTime?
+  approvedAt DateTime?
+  approvedBy String?
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  lines      TimesheetLine[]
+
+  @@index([workerId])
+  @@index([weekStart])
+  @@index([status])
+  @@map("timesheets")
+}
+
+enum TimesheetStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+  PAID
+}
+
+model TimesheetLine {
+  id             String    @id @default(uuid())
+  timesheetId    String
+  timesheet      Timesheet @relation(fields: [timesheetId], references: [id], onDelete: Cascade)
+  serviceCode    String
+  hours          Float
+  patientCaseRef String?
+  date           DateTime
+  notes          String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([timesheetId])
+  @@map("timesheet_lines")
+}
+
+// =============================================================================
+// Finance & RCM (Revenue Cycle Management)
+// =============================================================================
+
+model PayRate {
+  id            String   @id @default(uuid())
+  workerId      String
+  worker        Worker   @relation(fields: [workerId], references: [id])
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  rateAmount    Float
+  currency      String   @default("USD")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([workerId])
+  @@index([effectiveFrom])
+  @@map("pay_rates")
+}
+
+model BillRate {
+  id            String   @id @default(uuid())
+  clinicId      String
+  clinic        Clinic   @relation(fields: [clinicId], references: [id])
+  serviceCode   String
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  rateAmount    Float
+  currency      String   @default("USD")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([clinicId])
+  @@index([serviceCode])
+  @@map("bill_rates")
+}
+
+model Payer {
+  id          String            @id @default(uuid())
+  name        String
+  type        String // MEDICARE, MEDICAID, COMMERCIAL, SELF_PAY
+  contactJson Json?
+  active      Boolean           @default(true)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  contracts   PayerContract[]
+  authorizations PriorAuthorization[]
+  claims      Claim[]
+
+  @@map("payers")
+}
+
+model PayerContract {
+  id            String        @id @default(uuid())
+  payerId       String
+  payer         Payer         @relation(fields: [payerId], references: [id])
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  status        ContractStatus @default(ACTIVE)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  feeSchedules  FeeSchedule[]
+
+  @@index([payerId])
+  @@index([status])
+  @@map("payer_contracts")
+}
+
+enum ContractStatus {
+  DRAFT
+  ACTIVE
+  EXPIRED
+  TERMINATED
+}
+
+model FeeSchedule {
+  id          String        @id @default(uuid())
+  contractId  String
+  contract    PayerContract @relation(fields: [contractId], references: [id])
+  serviceCode String
+  amount      Float
+  currency    String        @default("USD")
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([contractId])
+  @@index([serviceCode])
+  @@map("fee_schedules")
+}
+
+model PriorAuthorization {
+  id          String       @id @default(uuid())
+  payerId     String
+  payer       Payer        @relation(fields: [payerId], references: [id])
+  patientRef  String
+  serviceCode String
+  status      AuthStatus   @default(PENDING)
+  validFrom   DateTime?
+  validTo     DateTime?
+  notes       String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([payerId])
+  @@index([patientRef])
+  @@index([status])
+  @@map("prior_authorizations")
+}
+
+enum AuthStatus {
+  PENDING
+  APPROVED
+  DENIED
+  EXPIRED
+}
+
+model Claim {
+  id            String      @id @default(uuid())
+  payerId       String
+  payer         Payer       @relation(fields: [payerId], references: [id])
+  patientRef    String
+  serviceDate   DateTime
+  serviceCode   String
+  billedAmount  Float
+  status        ClaimStatus @default(SUBMITTED)
+  submittedAt   DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  denials       Denial[]
+  remittances   Remittance[]
+
+  @@index([payerId])
+  @@index([patientRef])
+  @@index([status])
+  @@map("claims")
+}
+
+enum ClaimStatus {
+  DRAFT
+  SUBMITTED
+  IN_PROCESS
+  PAID
+  DENIED
+  APPEALED
+}
+
+model Denial {
+  id        String   @id @default(uuid())
+  claimId   String
+  claim     Claim    @relation(fields: [claimId], references: [id])
+  code      String
+  reason    String
+  action    String? // Next steps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([claimId])
+  @@map("denials")
+}
+
+model Remittance {
+  id         String   @id @default(uuid())
+  claimId    String
+  claim      Claim    @relation(fields: [claimId], references: [id])
+  paidAmount Float
+  postedDate DateTime
+  eraJson    Json? // Electronic Remittance Advice details
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([claimId])
+  @@map("remittances")
+}
+
+// =============================================================================
+// AP OCR & Invoices
+// =============================================================================
+
+model Invoice {
+  id                String              @id @default(uuid())
+  type              InvoiceType
+  vendorOrPayerRef  String?
+  invoiceNumber     String?
+  invoiceDate       DateTime?
+  dueDate           DateTime?
+  amount            Float?
+  currency          String              @default("USD")
+  status            InvoiceStatus       @default(PENDING)
+  pdfUrl            String
+  transferredAt     DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  exceptions        InvoiceException[]
+  ocrJobs           OcrJob[]
+  ocrFields         OcrField[]
+
+  @@index([status])
+  @@index([type])
+  @@map("invoices")
+}
+
+enum InvoiceType {
+  VENDOR
+  PAYER
+}
+
+enum InvoiceStatus {
+  PENDING
+  OCR_PROCESSING
+  OCR_COMPLETE
+  VALIDATION_FAILED
+  VALIDATED
+  TRANSFERRED
+  ERROR
+}
+
+model InvoiceException {
+  id        String             @id @default(uuid())
+  invoiceId String
+  invoice   Invoice            @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  type      String // MISSING_VENDOR, PO_MISMATCH, DUPLICATE, etc.
+  message   String
+  severity  ExceptionSeverity
+  resolved  Boolean            @default(false)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  @@index([invoiceId])
+  @@index([resolved])
+  @@map("invoice_exceptions")
+}
+
+enum ExceptionSeverity {
+  INFO
+  WARNING
+  ERROR
+  CRITICAL
+}
+
+model OcrJob {
+  id          String       @id @default(uuid())
+  invoiceId   String
+  invoice     Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  channel     OcrChannel
+  status      OcrJobStatus @default(PENDING)
+  startedAt   DateTime?
+  completedAt DateTime?
+  error       String?
+  payloadJson Json?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([invoiceId])
+  @@index([status])
+  @@map("ocr_jobs")
+}
+
+enum OcrChannel {
+  OUTLOOK
+  SHAREPOINT
+  MANUAL_UPLOAD
+}
+
+enum OcrJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model OcrField {
+  id         String   @id @default(uuid())
+  invoiceId  String
+  invoice    Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  fieldName  String
+  fieldValue String?
+  confidence Float?
+  bboxJson   Json? // Bounding box coordinates for highlighting
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([invoiceId])
+  @@map("ocr_fields")
+}
+
+// =============================================================================
+// Operations (Clinics & Inventory)
+// =============================================================================
+
+model Clinic {
+  id          String        @id @default(uuid())
+  name        String
+  region      String?
+  addressJson Json?
+  active      Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  requisitions JobRequisition[]
+  workers     Worker[]
+  schedules   Schedule[]
+  billRates   BillRate[]
+  stockLevels StockLevel[]
+
+  @@map("clinics")
+}
+
+model InventoryItem {
+  id          String       @id @default(uuid())
+  name        String
+  sku         String?      @unique
+  uom         String // Unit of Measure: EA, BOX, etc.
+  description String?
+  active      Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  stockLevels StockLevel[]
+
+  @@map("inventory_items")
+}
+
+model StockLevel {
+  id        String        @id @default(uuid())
+  itemId    String
+  item      InventoryItem @relation(fields: [itemId], references: [id])
+  clinicId  String
+  clinic    Clinic        @relation(fields: [clinicId], references: [id])
+  quantity  Float
+  updatedAt DateTime      @updatedAt
+  createdAt DateTime      @default(now())
+
+  @@unique([itemId, clinicId])
+  @@index([clinicId])
+  @@map("stock_levels")
+}
